@@ -117,8 +117,12 @@ func (o *ordem) ultima(sensor uint16) int {
 // OVERLOADED ao passar da sua cota e não impede os outros de publicar; com um
 // consumidor lento, as críticas e as normais dos outros sensores são
 // atendidas antes de o acúmulo do monopolizador acabar.
+//
+// O assinante fica parado durante a rajada: nenhuma entrega termina, nenhuma
+// vaga da cota é liberada, e o resultado não depende da velocidade do disco
+// nem de quantos testes rodam ao mesmo tempo (exatamente `cota` aceitas).
 func TestSobrecargaEPrioridades(t *testing.T) {
-	const cota, rajada, porSensor = 200, 600, 20
+	const cota, rajada, porSensor = 200, 400, 20
 	addr := freeAddr(t)
 	broker(t, addr, server.RolePrincipal, t.TempDir(), 0, func(c *server.Config) {
 		c.Sched = sched.Config{PerPublisher: cota}
@@ -126,7 +130,9 @@ func TestSobrecargaEPrioridades(t *testing.T) {
 	brokers := []string{addr}
 
 	o := novaOrdem()
+	libera := make(chan struct{})
 	assinante(t, brokers, 100, func(p []byte) error {
+		<-libera // parado até o fim da rajada
 		o.anotar(p)
 		time.Sleep(10 * time.Millisecond) // consumidor lento: forma fila no broker
 		return nil
@@ -155,12 +161,11 @@ func TestSobrecargaEPrioridades(t *testing.T) {
 			t.Fatalf("PUBLISH %d do monopolizador: resposta inesperada %v", s, f)
 		}
 	}
-	if recusadas == 0 {
-		t.Fatalf("o monopolizador mandou %d leituras e nenhuma recebeu OVERLOADED (cota %d)", rajada, cota)
+	if len(aceitas) != cota || recusadas != rajada-cota {
+		t.Fatalf("monopolizador: %d aceitas e %d OVERLOADED; esperado %d e %d (cota %d)",
+			len(aceitas), recusadas, cota, rajada-cota, cota)
 	}
-	if len(aceitas) < cota {
-		t.Fatalf("só %d leituras do monopolizador aceitas, menos que a cota de %d", len(aceitas), cota)
-	}
+	close(libera) // o consumidor volta a trabalhar, devagar
 
 	// Sensores 2 (críticas) e 3 (normais), pela biblioteca, uma por vez.
 	erros := make(chan error, 2*porSensor)
